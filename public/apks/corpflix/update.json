@@ -6,7 +6,7 @@
   "minVersionCode": 0,
   "rolloutPercent": 100,
   "releaseNotes": "Segurança: comandos de configuração por broadcast só do adb/apps autorizados (DUMP); HOME cede ao launcher SC quando instalado.",
-  "publishedAt": "2026-12-10T01:04:41Z",
+  "publishedAt": "2026-12-10T14:01:43Z",
   "silent": true,
-  "installPolicy": "manual"
+  "installPolicy": "off-hours"
 }
