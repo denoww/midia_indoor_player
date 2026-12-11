@@ -4,6 +4,7 @@ express = require 'express'
 path    = require 'path'
 bodyParser = require 'body-parser'
 fs = require 'fs'
+{parseTvId, parseDeviceId, ipDoCliente, criarLimitador} = require '../classes/seguranca'
 
 # `verboseLog` controla o spam de console.log de endpoints high-traffic.
 # Histórico: `MIDIAINDOOR-out.log` cresceu pra 7.2 GB (sem rotação) com
@@ -127,14 +128,16 @@ module.exports = (opt={}) ->
   app.get '/grade', (req, res) ->
     params = req.getParams()
     console.log  "Request GET /grade params: #{JSON.stringify(params)}" if verboseLog
-    tvId = params.tvId
+    # tvId inválido (`__proto__`, `../x`, vazio) → 400 sem tocar em grade.
+    tvId = parseTvId(params.tvId)
+    return res.sendStatus(400) unless tvId
     data = global?.grade?.data?[tvId] ? {}
     return unless data?
     if Object.empty data
       # deviceId vem do JS (localStorage) ou do nativo Android. Repassa
       # pra grade.coffee#getList propagar upstream pro Rails — Fase 1
-      # do roadmap "Tv has many devices".
-      global.grade.getList(tvId, deviceId: params.deviceId) if global.grade
+      # do roadmap "Tv has many devices". Cooldown de 60 s por TV.
+      global.grade.getListComCooldown(tvId, deviceId: parseDeviceId(params.deviceId)) if global.grade
       res.sendStatus(400)
       return
     res.send JSON.stringify data
@@ -160,6 +163,19 @@ module.exports = (opt={}) ->
   HEARTBEAT_FORWARD_INTERVAL_MS = 60 * 1000
   heartbeatLastForwarded = {}
 
+  # Telemetria (ramo com app_versao): 1 encaminhamento a cada 5 min por
+  # (tvId, deviceId). O TelemetryWorker do Corpflix manda 1×/h; o excedente
+  # (deviceId inventado em loop, reboot em série) não vai pro Rails — cada
+  # um vira find_or_create_device no RDS compartilhado. A resposta à TV não
+  # muda (vem do cache do relay).
+  telemetriaLimitador = criarLimitador(janelaMs: 5 * 60 * 1000, max: 1, teto: 20000, nome: 'telemetria')
+
+  # /crash_report: 10/h por tvId e 30/h por IP. Excedente → 429; o
+  # CrashReportWorker do APK só renomeia o crashes.log com 2xx, então reenvia
+  # depois e o crash não se perde.
+  crashPorTv = criarLimitador(janelaMs: 60 * 60 * 1000, max: 10, teto: 20000, nome: 'crash_tv')
+  crashPorIp = criarLimitador(janelaMs: 60 * 60 * 1000, max: 30, teto: 20000, nome: 'crash_ip')
+
   readLatestVersionCodes = ->
     now = Date.now()
     return manifestCache if now < manifestCache.expiresAt
@@ -178,8 +194,9 @@ module.exports = (opt={}) ->
   app.get '/check_tv', (req, res) ->
     params = req.getParams()
     console.log  "Request GET /check_tv params: #{JSON.stringify(params)}" if verboseLog
-    tvId = params.tvId
-    tvId = parseInt(tvId) if tvId
+    tvId = parseTvId(params.tvId)
+    return res.sendStatus(400) unless tvId
+    deviceId = parseDeviceId(params.deviceId)
     data = global?.grade?.data?[tvId] ? {}
     return unless data?
 
@@ -209,6 +226,7 @@ module.exports = (opt={}) ->
     # não existe (migration não rodou), telemetria desta janela é
     # perdida e o próximo tick de 1h tenta de novo.
     if params.app_versao? and ENV.API_SERVER_URL
+      return unless telemetriaLimitador.permitir("#{tvId}:#{deviceId ? ''}")
       request = require '../../lib/sc_request'
       url = "#{ENV.API_SERVER_URL}/publicidades/check_tv.json"
       qs =
@@ -217,7 +235,7 @@ module.exports = (opt={}) ->
         # nativo Android (TelemetryWorker) já manda deviceId junto com
         # app_versao — propaga upstream pro Rails persistir/logar
         # per-device em vez de "último que reportou ganha" no nível Tv.
-        deviceId: params.deviceId
+        deviceId: deviceId ? undefined
         app_versao: params.app_versao
         cache_video_bytes: params.cache_video_bytes
         cache_video_entradas: params.cache_video_entradas
@@ -247,7 +265,7 @@ module.exports = (opt={}) ->
           console.log "telemetry → Rails erro: #{e.message}"
         else if r?.statusCode != 200
           console.log "telemetry → Rails HTTP #{r?.statusCode}"
-    else if params.deviceId? and ENV.API_SERVER_URL
+    else if deviceId? and ENV.API_SERVER_URL
       # Heartbeat puro (JS de 3s): só `tvId + deviceId`, sem `app_versao`.
       # Rate-limit a 1 forward por minuto por tvId pra atualizar o
       # `Publicidade::Device.last_seen_at` no Rails sem inundar o
@@ -267,7 +285,7 @@ module.exports = (opt={}) ->
         url = "#{ENV.API_SERVER_URL}/publicidades/check_tv.json"
         qs =
           id: tvId
-          deviceId: params.deviceId
+          deviceId: deviceId
         request.get {url: url, qs: qs, timeout: 5000}, (e, r, b) ->
           if e
             console.log "heartbeat → Rails erro: #{e.message}"
@@ -289,17 +307,17 @@ module.exports = (opt={}) ->
   app.get '/tv_existe', (req, res) ->
     request = require '../../lib/sc_request'
     params = req.getParams()
-    tvId = params.tvId or params.id
-    tvId = parseInt(tvId) if tvId
-    unless tvId and tvId > 0
+    tvId = parseTvId(params.tvId or params.id)
+    unless tvId
       return res.status(400).json(error: 'tvId obrigatório')
+    deviceId = parseDeviceId(params.deviceId)
 
     # deviceId opcional — Fase 1 do roadmap "Tv has many devices".
     # Validação é one-shot (Corpflix Android antes de salvar config),
     # sem efeito colateral, mas propaga pra ter visibilidade no log
     # do Rails de qual device pediu validação.
-    url = "#{ENV.API_SERVER_URL}/publicidades/tv_existe.json?id=#{tvId}"
-    url += "&deviceId=#{params.deviceId}" if params.deviceId
+    url = "#{ENV.API_SERVER_URL}/publicidades/tv_existe.json?id=#{encodeURIComponent(tvId)}"
+    url += "&deviceId=#{encodeURIComponent(deviceId)}" if deviceId
     console.log "Request GET /tv_existe → proxy #{url}"
     request {url: url, timeout: 5000}, (error, response, body) ->
       if error
@@ -316,11 +334,12 @@ module.exports = (opt={}) ->
   app.get '/download_new_content', (req, res) ->
     params = req.getParams()
     console.log  "Request GET /download_new_content params: #{JSON.stringify(params)}"
-    tvId = params.tvId
-    tvId = parseInt(tvId) if tvId
+    tvId = parseTvId(params.tvId)
+    return res.sendStatus(400) unless tvId
     # Repassa deviceId pra grade.coffee#getList propagar upstream —
-    # Fase 1 do roadmap "Tv has many devices".
-    global.grade.getList(tvId, deviceId: params.deviceId) if tvId
+    # Fase 1 do roadmap "Tv has many devices". Cooldown de 60 s por TV:
+    # um segundo pedido dentro da janela não chama o Rails.
+    global.grade.getListComCooldown(tvId, deviceId: parseDeviceId(params.deviceId))
 
     resp = {}
     res.send JSON.stringify resp
@@ -330,7 +349,8 @@ module.exports = (opt={}) ->
   app.get '/feeds', (req, res) ->
     params = req.getParams()
     console.log  "Request GET /feeds params: #{JSON.stringify(params)}" if verboseLog
-    tvId = params.tvId
+    tvId = parseTvId(params.tvId)
+    return res.sendStatus(400) unless tvId
     data = global.feeds.data[tvId] || {}
     # Fallback pra disco quando in-memory tá vazio. Após `pm2 restart` o
     # cache em memória zera; sem este fallback, o cliente recebe `{}` e
@@ -359,13 +379,19 @@ module.exports = (opt={}) ->
   app.post '/crash_report',
     bodyParser.text(type: '*/*', limit: '200kb'),
     (req, res) ->
-      console.log "Request POST /crash_report tvId=#{req.query.tvId} deviceId=#{req.query.deviceId} app_versao=#{req.query.app_versao} payloadBytes=#{req.body?.length || 0}"
+      tvId = parseTvId(req.query.tvId)
+      deviceId = parseDeviceId(req.query.deviceId)
+      appVersao = String(req.query.app_versao ? '').slice(0, 32)
+      console.log "Request POST /crash_report tvId=#{tvId} deviceId=#{deviceId} app_versao=#{JSON.stringify(appVersao)} payloadBytes=#{req.body?.length || 0}"
       unless ENV.API_SERVER_URL
         return res.status(500).json(error: 'API_SERVER_URL não configurada')
-      unless req.query.tvId
+      unless tvId
         return res.status(400).json(error: 'tvId obrigatório')
-      unless req.body and req.body.length > 0
+      unless typeof req.body is 'string' and req.body.length > 0
         return res.status(400).json(error: 'payload obrigatório')
+      # IP primeiro: um IP que estourou não consome a cota da TV.
+      unless crashPorIp.permitir(ipDoCliente(req)) and crashPorTv.permitir(tvId)
+        return res.status(429).json(error: 'muitos crash reports; tente mais tarde')
 
       request = require '../../lib/sc_request'
       # Forwarda como text/plain com body bruto (mesmo formato que o
@@ -378,10 +404,10 @@ module.exports = (opt={}) ->
       # validado em probe manual via curl --data-binary que sempre
       # retornou 200.
       params = new URLSearchParams(
-        tvId: req.query.tvId
-        app_versao: req.query.app_versao or ''
+        tvId: String(tvId)
+        app_versao: String(req.query.app_versao ? '')
       )
-      params.append('deviceId', req.query.deviceId) if req.query.deviceId
+      params.append('deviceId', deviceId) if deviceId
       url = "#{ENV.API_SERVER_URL}/publicidades/crash_report?#{params.toString()}"
       request.post {
         url: url
@@ -402,34 +428,4 @@ module.exports = (opt={}) ->
         res.status(r?.statusCode or 502).type('application/json').send(b or '{}')
 
 
-  # app.get  '/npm_run', (req, res) ->
-  #   # GET -> http://midiaindoor.seucondominio.com.br:4001/npm_run?cmd=deploy
-  #   npmCtrl.execNpmRun(req, res)
-
-  # app.post  '/npm_run', (req, res) ->
-  #   # POST -> http://midiaindoor.seucondominio.com.br:4001/npm_run?cmd=deploy
-  #   npmCtrl.execNpmRun(req, res)
-
-npmCtrl =
-  execNpmRun: (req, res) ->
-    params = req.getParams()
-    npmRunCmd = params.cmd
-
-    params = req.getParams()
-    console.log  "/npm_run params: #{JSON.stringify(params)}"
-    switch npmRunCmd
-      when 'xxxxxxxxxxxxxxxxx'
-        console.log 'nada aqui'
-        # npmCtrl._execNpmRunPortaria(req, res)
-      else
-        npmCtrl._npmRun(npmRunCmd)
-    res.setHeader 'Content-Type', 'application/json'
-    res.send JSON.stringify({params})
-  _npmRun: (npmRunCmd) ->
-    return unless npmRunCmd
-    command = "npm run #{npmRunCmd} --prefix /var/lib/midia_indoor_player"
-    shell = require("child_process").exec
-    shell command, (error, stdout, stderr) ->
-      console.log error if error
-      console.log stdout if stdout
-      console.log stderr if stderr
+  server
