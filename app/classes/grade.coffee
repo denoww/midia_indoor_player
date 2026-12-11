@@ -2,22 +2,36 @@ fs      = require 'fs'
 path    = require 'path'
 shell   = require 'shelljs'
 request = require '../../lib/sc_request'
+{parseTvId, parseDeviceId, criarLimitador} = require './seguranca'
 
 baseUrl = "#{ENV.API_SERVER_URL}/publicidades"
+
+# Teto de TVs no poll de 10 s (startCheckTvTimer). Cada id é um GET no Rails
+# a cada 10 s; sem teto, varrer /download_new_content?tvId=1..N prendia N ids
+# no timer até o restart (amplificação contra o RDS compartilhado).
+MAX_TV_IDS = 5000
+# Cooldown do getList disparado por cliente (/grade sem cache e
+# /download_new_content): no máximo 1 a cada 60 s por TV.
+GET_LIST_COOLDOWN_MS = 60 * 1000
 
 module.exports = ->
   ctrl =
     tvIds: []
-    data: {}
+    # Sem protótipo: a chave vem da rota (já validada por parseTvId); defesa
+    # extra contra `__proto__` virar Object.prototype.
+    data: Object.create(null)
+    _cooldownGetList: criarLimitador(janelaMs: GET_LIST_COOLDOWN_MS, max: 1, teto: 20000, nome: 'getList')
     # folderKeys: ['images', 'videos', 'audios', 'feeds']
     folderKeys: ['images', 'videos', 'feeds']
     apagarFolder: (tvId) ->
+      tvId = parseTvId(tvId)
       return unless tvId
       tvFolder = "#{getTvFolderPublic(tvId)}"
       if fs.existsSync(tvFolder)
         fs.rmSync(tvFolder, { recursive: true, force: true })
 
     createFolders: (tvId) ->
+      tvId = parseTvId(tvId)
       return unless tvId
       folders = []
       tvFolder = "#{getTvFolderPublic(tvId)}"
@@ -45,27 +59,52 @@ module.exports = ->
           return
         resp = JSON.parse(body)
         @_restartGrade(resp)
+    # Põe a TV no poll de 10 s. Só TV confirmada (200 do Rails com grade) ou
+    # já conhecida (grade.json em disco). Teto MAX_TV_IDS.
+    adicionarTvId: (tvId) ->
+      tvId = parseTvId(tvId)
+      return false unless tvId
+      return true if tvId in @tvIds
+      if @tvIds.length >= MAX_TV_IDS
+        global.logs.create "Grade -> teto de #{MAX_TV_IDS} TVs no checkTv atingido; tv #{tvId} fora do poll"
+        return false
+      @tvIds.push(tvId)
+      true
+
+    # getList pedido por cliente (rota pública): 1 a cada 60 s por TV.
+    # Retorna false quando caiu no cooldown (não chamou o Rails).
+    getListComCooldown: (tvId, opt={}) ->
+      tvId = parseTvId(tvId)
+      return false unless tvId
+      return false unless @_cooldownGetList.permitir(tvId)
+      @getList(tvId, opt)
+      true
+
     getList: (tvId, opt={}) ->
+      tvId = parseTvId(tvId)
+      return unless tvId
+      deviceId = parseDeviceId(opt.deviceId)
+
+      # Pasta só para TV que já existe aqui (ou depois do 200 do Rails, lá
+      # embaixo): tvId inexistente não cria mais 4 diretórios por request.
+      pastaExistia = fs.existsSync(getTvFolderPublic(tvId))
       if opt.refazerArquivos
         @apagarFolder(tvId)
-
-      @createFolders(tvId)
-
-      @tvIds.push(tvId)
-      @tvIds = @tvIds.map (e) -> parseInt(e)
-      @tvIds = @tvIds.flatten().unique()
-
+      @createFolders(tvId) if pastaExistia
 
       # Fase 1 do roadmap "Tv has many devices" (corpflix/ROADMAP.md):
       # propaga deviceId upstream pro Rails quando o caller passou em
       # opt. Permite o Rails ver qual device pediu a grade (ex: das 20
       # devices da tv_id=64, qual delas reiniciou agora). Backward
       # compat: sem opt.deviceId, URL fica idêntica ao que era antes.
-      url = "#{baseUrl}/grade.json?id=#{tvId}"
-      url += "&deviceId=#{opt.deviceId}" if opt.deviceId
+      url = "#{baseUrl}/grade.json?id=#{encodeURIComponent(tvId)}"
+      url += "&deviceId=#{encodeURIComponent(deviceId)}" if deviceId
       global.logs.create "URL: #{url}"
 
-      @getDataOffline(tvId)
+      # TV com grade.json em disco já é conhecida: entra no poll mesmo com o
+      # ERP fora (senão pararia de receber restart_player até o restart).
+      conhecida = @getDataOffline(tvId)
+      @adicionarTvId(tvId) if conhecida
       @data[tvId].offline = true
 
       request url, (error, response, body)=>
@@ -82,6 +121,9 @@ module.exports = ->
 
         if Object.empty(jsonData || {})
           return global.logs.create 'Grade -> Erro: Não existe Dados da Grade!'
+
+        @createFolders(tvId)
+        @adicionarTvId(tvId)
 
         atualizarPlayer = global.versao_player? &&
           global.versao_player != jsonData.versao_player
@@ -379,16 +421,21 @@ module.exports = ->
       catch e
         global.logs.error "Grade -> saveDataJson -> #{e}", tags: class: 'grade'
       return
+    # Retorna true se achou grade.json não vazio em disco (TV conhecida).
     getDataOffline: (tvId) ->
+      tvId = parseTvId(tvId)
+      return false unless tvId
       @data[tvId] ||= {}
       folder = getTvFolderPublic(tvId)
 
       console.log  "tv #{tvId} - pegando grade offline"
+      achou = false
       try
         @data[tvId] = JSON.parse(fs.readFileSync("#{folder}/grade.json", 'utf8') || '{}')
+        achou = !Object.empty(@data[tvId] || {})
       catch e
         global.logs.error "Grade -> getDataOffline -> #{e}", tags: class: 'grade'
-      return
+      achou
     apagarAntigos: (tvId) ->
       pastas = {}
 
@@ -475,7 +522,7 @@ module.exports = ->
           # em que mudanças no ERP (restart_player_em) podem passar
           # despercebidas.
           tvIdInt = parseInt(tvId)
-          @tvIds.push(tvIdInt) unless tvIdInt in @tvIds
+          @adicionarTvId(tvIdInt)
 
           try
             gradeData = JSON.parse(fs.readFileSync(gradePath, 'utf8') || '{}')

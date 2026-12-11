@@ -1,5 +1,6 @@
-shell = require 'shelljs'
 fs = require 'fs'
+pathMod = require 'path'
+{parseTvId} = require './seguranca'
 
 
 global.restartApp = ->
@@ -23,9 +24,13 @@ global.posicoesConteudo = (obj) ->
   (key for own key, val of obj when /^conteudo_/.test(key) and Array.isArray(val))
 
 
+# Só subpastas com nome de TV (`^\d+$`), o mesmo filtro do
+# warmupCacheFromDisk: public/ acumulou pastas com nome arbitrário vindas de
+# tvId não validado (ex.: `null/`, "63`"), e o nome da pasta chegava a um
+# comando de shell na limpeza.
 getDirectories = (path) ->
   fs.readdirSync(path).filter (file) ->
-    fs.statSync(path + '/' + file).isDirectory()
+    /^\d+$/.test(file) && fs.statSync(path + '/' + file).isDirectory()
 
 global.apagarArquivosAntigosDaGrade = ->
   tvIdsPastas = getDirectories(pastaPublic())
@@ -33,18 +38,30 @@ global.apagarArquivosAntigosDaGrade = ->
     global.feeds.apagarAntigos(tvId)
     global.grade.apagarAntigos(tvId)
 
+# Apaga de public/<tvId>/<pasta>/ (recursivo, só arquivo regular — mesma
+# semântica do `find -type f ! ( -name ... ) -delete` de antes) tudo que não
+# está em `arquivosAtuais`. Sem shell: antes o caminho e os nomes de arquivo
+# iam concatenados num comando `find`, injetável.
 global.removerMidiasAntigas = (tvId, pasta, arquivosAtuais) ->
+  tvId = parseTvId(tvId)
+  return unless tvId and /^[a-z_]+$/.test(String(pasta))
   caminho = "#{getTvFolderPublic(tvId)}/#{pasta}/"
   console.log "tv #{tvId} - Verificando #{caminho}"
 
-  itens = []
-  for it in arquivosAtuais
-    itens.push "-name '#{it}'"
+  manter = new Set(arquivosAtuais || [])
+  apagar = (dir) ->
+    for nome in fs.readdirSync(dir)
+      full = pathMod.join(dir, nome)
+      st = fs.lstatSync(full)
+      if st.isDirectory()
+        apagar(full)
+      else if st.isFile() and !manter.has(nome)
+        fs.unlinkSync(full)
+    return
 
-  naoApagarArquivosAtuais = ''
-  naoApagarArquivosAtuais = "! \\( #{itens.join(' -o ')} \\)" if itens.any()
-  command = "find #{caminho} -type f #{naoApagarArquivosAtuais} -delete"
-
-  shell.exec command, (code, out, error)->
-    return global.logs.error "#{pasta} -> deleteOldImages #{error}", tags: class: pasta if error
-    global.logs.create "tv #{tvId} - #{pasta} -> Midias antigas APAGADAS!"
+  try
+    return unless fs.existsSync(caminho)
+    apagar(caminho)
+  catch error
+    return global.logs.error "#{pasta} -> deleteOldImages #{error}", tags: class: pasta
+  global.logs.create "tv #{tvId} - #{pasta} -> Midias antigas APAGADAS!"

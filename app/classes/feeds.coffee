@@ -5,6 +5,7 @@ path      = require 'path'
 QRCode    = require 'qrcode'
 moment    = require 'moment'
 request   = require '../../lib/sc_request'
+{parseTvId} = require './seguranca'
 
 # Substitui o pacote `url-exists` (puxava o `request` depreciado): HEAD na
 # URL; existe = status < 400. Erro de rede vira `existe: false` (mesma
@@ -16,10 +17,13 @@ UrlExists = (url, cb) ->
 
 module.exports = ->
   ctrl =
-    data: {}
+    # Sem protótipo: chave vem de tvId (validado); defesa contra `__proto__`.
+    data: Object.create(null)
     diasDataMinima: -14
     totalItensPorCategoria: 15
     getList: (tvId) ->
+      tvId = parseTvId(tvId)
+      return unless tvId
       feeds = []
       @dataMinima = moment().add(@diasDataMinima, 'days')
       @getDataOffline(tvId)
@@ -270,6 +274,8 @@ module.exports = ->
         global.logs.error "Feeds -> saveDataJson #{e}", tags: class: 'feeds'
       return
     getDataOffline: (tvId) ->
+      tvId = parseTvId(tvId)
+      return unless tvId
       folder = getTvFolderPublic(tvId)
 
       console.log  "tv #{tvId} - pegando feeds offline"
