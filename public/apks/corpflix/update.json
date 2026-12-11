@@ -1,12 +1,12 @@
 {
-  "versionCode": 3277,
-  "versionName": "3.2.77",
-  "url": "https://midiaindoor.seucondominio.com.br:4002/apks/corpflix/corpflix-3.2.77.apk",
-  "sha256": "2abd5f85101d75e10034baa77c8c4927c8c0cbdd4a0b4cd705dbb9a9a89c45be",
+  "versionCode": 3278,
+  "versionName": "3.2.78",
+  "url": "https://midiaindoor.seucondominio.com.br:4002/apks/corpflix/corpflix-3.2.78.apk",
+  "sha256": "355711b839b0bc45d38d73a0190226c74b370d71064789ab8bd52964f2dc841c",
   "minVersionCode": 0,
   "rolloutPercent": 100,
-  "releaseNotes": "Segurança: comandos de configuração por broadcast só do adb/apps autorizados (DUMP); HOME cede ao launcher SC quando instalado.",
-  "publishedAt": "2026-12-10T14:01:43Z",
+  "releaseNotes": "Com o launcher SC (Corpbox) gerenciando a caixa, a atualização do Corpflix fica com ele (silenciosa); sem ele, nada muda.",
+  "publishedAt": "2026-12-11T13:33:32Z",
   "silent": true,
   "installPolicy": "off-hours"
 }
