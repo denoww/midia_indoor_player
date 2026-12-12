@@ -277,23 +277,19 @@ p {
 .layout-v3 .content-side   { display: none; }
 .layout-v3 .content-player { width: 100vw; flex: 1 1 0; height: auto; order: 1; }
 .layout-v3 .content-footer { width: 100vw; flex: 0 0 auto; height: 12vh; order: 2; }
-/* Cover (preencher cortando) nos layouts verticais — vídeo/imagem landscape
-   (ou portrait dentro de caixa 16:9 com tarjas) enche a tela vertical sem
-   faixa preta, cortando as bordas. Conteúdo já portrait (aspecto bate) não é
-   cortado. Paridade com o "cover" nativo do ExoPlayer no Corpflix. */
+/* Mídia do cliente nos layouts verticais aparece INTEIRA (contain): cortar
+   comia logo, legenda e QR dos comunicados (TV 74, dez/2026). Quando a
+   proporção é quase a da tela, o player troca pra preencher (ver
+   `estiloImagem` em player.coffee). Foto de notícia segue em cover. */
 .layout-v1 .content-player .midia-video,
 .layout-v2 .content-player .midia-video,
-.layout-v3 .content-player .midia-video { object-fit: cover; }
+.layout-v3 .content-player .midia-video { object-fit: contain; }
 .layout-v1 .content-player .midia-imagem,
 .layout-v2 .content-player .midia-imagem,
-.layout-v3 .content-player .midia-imagem,
+.layout-v3 .content-player .midia-imagem { background-size: contain; }
 .layout-v1 .content-player .feed-imagem,
 .layout-v2 .content-player .feed-imagem,
 .layout-v3 .content-player .feed-imagem { background-size: cover; }
-/* v1: a imagem costuma ser comunicado com texto até a borda. Mostra a arte inteira
-   (faixa preta se a proporção não bater) e sem o zoom-image, que amplia até 10% e
-   corta as bordas. */
-.layout-v1 .content-player .midia-imagem { background-size: contain; animation: none; }
 /* --------------- LAYOUTS VERTICAIS --------------- */
 
 /* Fallback Chrome Kiosk: framebuffer continua landscape (SO não girou) e o
@@ -358,9 +354,9 @@ p {
   border: 1px solid #000;
   background-size: auto 35%;
 }
-/* Em pé, a mídia preenche cortando (mesma regra dos layout-v*). */
-.layout-grade.grade-vertical .regiao-player .midia-video  { object-fit: cover; }
-.layout-grade.grade-vertical .regiao-player .midia-imagem,
+/* Em pé, a mídia do cliente aparece inteira (mesma regra dos layout-v*). */
+.layout-grade.grade-vertical .regiao-player .midia-video  { object-fit: contain; }
+.layout-grade.grade-vertical .regiao-player .midia-imagem { background-size: contain; }
 .layout-grade.grade-vertical .regiao-player .feed-imagem  { background-size: cover; }
 
 /* Feed: tudo em vw, dimensionado pra área inteira — escala pela largura da
@@ -419,6 +415,9 @@ p {
   justify-content: space-between;
 }
 
+/* Fundo preto: com a mídia inteira sobra faixa, e atrás dela apareceria o logo. */
+.content-player .midia-main { background: #000; }
+
 .content-player .feed-imagem,
 .content-player .midia-imagem {
   width: 100%;
@@ -430,8 +429,10 @@ p {
   position: absolute;
   top: 0;
   left: 0;
-  animation: zoom-image 30s;
 }
+/* Zoom lento só na foto de notícia (feed). Em arte do cliente (comunicado com
+   texto, logo e QR até a borda) ele empurrava o conteúdo pra fora da tela. */
+.content-player .feed-imagem { animation: zoom-image 30s; }
 
 @keyframes zoom-image {
   0%   { transform: scale(1) }
