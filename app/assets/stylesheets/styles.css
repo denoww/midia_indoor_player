@@ -252,7 +252,10 @@ p {
      layout-v3 → ~0.78        (ex.: 1080x1390 / 720x920)   [só rodapé]      */
 
 /* v1 — Sem Barras (vertical): vídeo 9:16 tela cheia. Custo ~zero. */
-.layout-v1 .content-top    { flex-direction: column; }
+/* flex 1 1 0 no content-top: sem isso a altura dele é auto e o .content-player
+   (flex-basis 0 em coluna) colapsa pra 0 — imagem some no Corpflix e o
+   nativePlayerVideoRect sai 0×0. No navegador o css-rotate mascarava (height: 100%). */
+.layout-v1 .content-top    { flex-direction: column; flex: 1 1 0; min-height: 0; }
 .layout-v1 .content-side   { display: none; }
 .layout-v1 .content-player { width: 100vw; flex: 1 1 0; height: 100vh; order: 1; }
 .layout-v1 .content-footer { display: none; }
