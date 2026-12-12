@@ -170,7 +170,7 @@
                     <!-- midia -->
                     <div class="midia-main" v-else-if="item.tipo_midia === 'midia'">
                       <div class="midia-imagem" v-if="item.is_image"
-                        :style="{'background-image': 'url(' + item.arquivoUrl + ')'}">
+                        :style="estiloImagem(item)">
                       </div>
 
                       <video
@@ -255,7 +255,7 @@
                         <!-- midia -->
                         <div class="midia-main" v-else-if="item.tipo_midia === 'midia'">
                           <div class="midia-imagem" v-if="item.is_image"
-                            :style="{'background-image': 'url(' + item.arquivoUrl + ')'}">
+                            :style="estiloImagem(item, '#regiao-' + regiao.posicao)">
                           </div>
 
                           <video

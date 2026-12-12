@@ -23,7 +23,7 @@
   // da timeline já avança a playlist baseado em `itemAtual.segundos`. Manter
   // este callback registrado evita que `evaluateJavascript("window.onNativeVideoEnded()")`
   // do lado Android lance ReferenceError.
-  var AVANCO_POR_ERRO_MIN_MS, ERRO_POS_STOP_MS, TETO_VIDEOS_TV, USAR_VIDEO_COM_BLOB_CACHE, aplicarOrientacao, applyScreenSchedule, blobCache, checkAppUpdate, criarTimeline, data, descobrirTimezone, ensureScreenOffOverlayEl, getContentType, hhmmToMinutes, injectSource, isFormElement, keyForUrl, lastTriggeredVc, layoutGrade, liberarVideos, mod, montarRegioes, nativePlayerCandidates, nativePlayerMeasureRect, nativePlayerVideoRect, onLoaded, pendingBlobs, posicoesDaGrade, preAquecerCache, preAquecerImagem, preAquecerMidia, preAquecerSet, preAquecerVideo, reiniciando, relogio, restartBrowser, restartBrowserAposXSegundos, restartPlayerSeNecessario, screenIsActiveNow, screenScheduleLoopStarted, startScreenScheduleLoop, timelinePrincipal, timelinesRegioes, timezoneGlobal, touchStartX, updateContent, updateOnlineStatus, versaoDaGrade, videoPesado, videoSlots,
+  var AVANCO_POR_ERRO_MIN_MS, DIMENSOES_PRAZO_MS, ERRO_POS_STOP_MS, IMAGEM_ESTICA_ATE, TETO_VIDEOS_TV, USAR_VIDEO_COM_BLOB_CACHE, VIDEO_ESTICA_ATE, aplicarOrientacao, applyScreenSchedule, blobCache, checkAppUpdate, comDimensoesVideo, criarTimeline, data, descobrirTimezone, diferencaProporcao, dimensoesCache, dimensoesDoTkhd, dimensoesVideo, encaixarVideo, ensureScreenOffOverlayEl, getContentType, hhmmToMinutes, injectSource, isFormElement, keyForUrl, lastTriggeredVc, layoutGrade, liberarVideos, mod, montarRegioes, nativePlayerCandidates, nativePlayerMeasureRect, nativePlayerVideoRect, onLoaded, pendingBlobs, posicoesDaGrade, preAquecerCache, preAquecerImagem, preAquecerMidia, preAquecerSet, preAquecerVideo, reiniciando, relogio, restartBrowser, restartBrowserAposXSegundos, restartPlayerSeNecessario, screenIsActiveNow, screenScheduleLoopStarted, startScreenScheduleLoop, timelinePrincipal, timelinesRegioes, timezoneGlobal, touchStartX, updateContent, updateOnlineStatus, versaoDaGrade, videoPesado, videoSlots,
     indexOf = [].indexOf,
     hasProp = {}.hasOwnProperty;
 
@@ -150,7 +150,7 @@
   // se o primeiro existe mas mediu 0×0 (acontece em transição de layout),
   // os seguintes salvam o frame em vez de cair no fallback fullscreen.
   nativePlayerCandidates = function(elId, containerSelector = '.content-player') {
-    var el, getter, getters, i, len, out;
+    var el, getter, getters, l, len, out;
     out = [];
     getters = [
       function() {
@@ -170,8 +170,8 @@
         return document.getElementById('content-main');
       }
     ];
-    for (i = 0, len = getters.length; i < len; i++) {
-      getter = getters[i];
+    for (l = 0, len = getters.length; l < len; l++) {
+      getter = getters[l];
       el = getter();
       if (el && indexOf.call(out, el) < 0) {
         out.push(el);
@@ -181,7 +181,7 @@
   };
 
   nativePlayerVideoRect = function(elId, containerSelector) {
-    var candidates, cs, el, fallback, i, len, r, rect, ref;
+    var candidates, cs, el, fallback, l, len, r, rect, ref;
     candidates = nativePlayerCandidates(elId, containerSelector);
     if (candidates.length === 0) {
       return {
@@ -194,8 +194,8 @@
     // Retorna o primeiro candidato com rect não-zero. Se todos zerados,
     // devolve o do primeiro pra o caller logar info de quem tá zerado.
     fallback = null;
-    for (i = 0, len = candidates.length; i < len; i++) {
-      el = candidates[i];
+    for (l = 0, len = candidates.length; l < len; l++) {
+      el = candidates[l];
       r = el.getBoundingClientRect();
       rect = {
         left: Math.round(r.left),
@@ -213,6 +213,167 @@
     cs = getComputedStyle(fallback.el);
     console.warn(`rect zerado em ${fallback.el.tagName}.${fallback.el.className || '(no-class)'} — ` + `display=${cs.display} visibility=${cs.visibility} ` + `offsetParent=${((ref = fallback.el.offsetParent) != null ? ref.tagName : void 0) || '(null)'} ` + `client=${fallback.el.clientWidth}x${fallback.el.clientHeight}`);
     return fallback.rect;
+  };
+
+  // ============== Proporção da mídia × tela ==============
+
+  // O nativo estica o vídeo no rect que recebe (TextureView fillMaxSize; o cover
+  // nativo foi revertido no 3.2.48 porque pisca preto no Allwinner). Então quem
+  // evita a distorção é o rect: vídeo deitado em tela em pé vai num rect menor,
+  // centralizado. Vale pra qualquer APK em campo.
+
+  // Quanto a proporção a/b se afasta da proporção c/d (1 = igual).
+  diferencaProporcao = function(a, b, c, d) {
+    var r;
+    r = (a / b) / (c / d);
+    if (r < 1) {
+      return 1 / r;
+    } else {
+      return r;
+    }
+  };
+
+  // Até aqui o vídeo segue preenchendo a região, como sempre foi (ex.: 16:9 ao
+  // lado da barra lateral). Acima, a distorção é grosseira: mostra inteiro.
+  VIDEO_ESTICA_ATE = 1.35;
+
+  // Imagem (comunicado) quase na proporção da tela: preencher é imperceptível e
+  // evita filete preto. Acima, mostra inteira.
+  IMAGEM_ESTICA_ATE = 1.10;
+
+  encaixarVideo = function(rect, dim) {
+    var escala, height, width;
+    if (!((dim != null ? dim.w : void 0) > 0 && (dim != null ? dim.h : void 0) > 0 && rect.width > 0 && rect.height > 0)) {
+      return rect;
+    }
+    if (diferencaProporcao(dim.w, dim.h, rect.width, rect.height) <= VIDEO_ESTICA_ATE) {
+      return rect;
+    }
+    escala = Math.min(rect.width / dim.w, rect.height / dim.h);
+    width = Math.round(dim.w * escala);
+    height = Math.round(dim.h * escala);
+    return {
+      left: rect.left + Math.round((rect.width - width) / 2),
+      top: rect.top + Math.round((rect.height - height) / 2),
+      width,
+      height
+    };
+  };
+
+  // Largura/altura de exibição no cabeçalho `tkhd` do MP4. `buf` começa em
+  // qualquer ponto antes do tkhd. null se não achar faixa de vídeo.
+  dimensoesDoTkhd = function(buf) {
+    var d, girado, h, i, ini, matriz, w;
+    d = new DataView(buf);
+    i = 0;
+    while (i + 4 <= d.byteLength) {
+      if (d.getUint32(i) === 0x746b6864) { // 'tkhd'
+        ini = i + 4;
+        if (ini < d.byteLength) {
+          matriz = ini + (d.getUint8(ini) === 1 ? 52 : 40);
+        }
+        if ((matriz != null) && matriz + 44 <= d.byteLength) {
+          w = d.getUint32(matriz + 36) / 65536;
+          h = d.getUint32(matriz + 40) / 65536;
+          if (w > 0 && h > 0) {
+            // Matriz com a=0 e b≠0: gravado girado 90°/270° (celular).
+            girado = d.getInt32(matriz) === 0 && d.getInt32(matriz + 4) !== 0;
+            if (girado) {
+              return {
+                w: h,
+                h: w
+              };
+            } else {
+              return {w, h};
+            }
+          }
+        }
+      }
+      i++;
+    }
+    return null;
+  };
+
+  // Lê só o cabeçalho do arquivo (Range), sem <video>: abrir um <video> pra medir
+  // ocuparia um decodificador, e 2 ao mesmo tempo travam a PROSB.
+  dimensoesCache = new Map(); // key -> Promise({w, h} | null)
+
+  dimensoesVideo = function(url) {
+    var key, ler, p, procurar;
+    if (!url) {
+      return Promise.resolve(null);
+    }
+    key = keyForUrl(url);
+    if (dimensoesCache.has(key)) {
+      return dimensoesCache.get(key);
+    }
+    ler = function(ini, qtd) {
+      return fetch(url, {
+        headers: {
+          Range: `bytes=${ini}-${ini + qtd - 1}`
+        },
+        credentials: 'omit'
+      }).then(function(r) {
+        if (r.status !== 206) {
+          // 200 = servidor ignorou o Range: não baixa o vídeo inteiro pra medir.
+          throw new Error(`HTTP ${r.status}`);
+        }
+        return r.arrayBuffer();
+      });
+    };
+    // Anda pelas caixas do topo do MP4 até o `moov` (pode estar no fim do arquivo).
+    procurar = function(pos, passos) {
+      if (passos <= 0) {
+        return null;
+      }
+      return ler(pos, 16).then(function(cab) {
+        var d, tamanho;
+        if (cab.byteLength < 16) {
+          return null;
+        }
+        d = new DataView(cab);
+        tamanho = d.getUint32(0);
+        if (tamanho === 1) {
+          tamanho = d.getUint32(8) * 4294967296 + d.getUint32(12);
+        }
+        if (d.getUint32(4) === 0x6d6f6f76) {
+          return ler(pos, Math.min(tamanho || 262144, 262144)).then(dimensoesDoTkhd);
+        }
+        if (tamanho < 8) {
+          return null;
+        }
+        return procurar(pos + tamanho, passos - 1);
+      });
+    };
+    p = procurar(0, 8).catch(function(e) {
+      console.warn('dimensoesVideo falhou', url, e);
+      dimensoesCache.delete(key); // tenta de novo na próxima volta
+      return null;
+    });
+    dimensoesCache.set(key, p);
+    return p;
+  };
+
+  // Espera a medida, mas nunca segura o vídeo: passou do prazo, toca como antes.
+  DIMENSOES_PRAZO_MS = 1500;
+
+  comDimensoesVideo = function(url, callback) {
+    var feito, fim, timer;
+    feito = false;
+    fim = function(dim) {
+      if (feito) {
+        return;
+      }
+      feito = true;
+      clearTimeout(timer);
+      return callback(dim);
+    };
+    timer = setTimeout((function() {
+      return fim(null);
+    }), DIMENSOES_PRAZO_MS);
+    dimensoesVideo(url).then(fim, function() {
+      return fim(null);
+    });
   };
 
   // Mede o rect e chama o callback. Se rect der 0×0 (race com layout pass do
@@ -266,6 +427,8 @@
     // grade — {posicao, estilo, lista, index, transitioning}. Vazio no legado.
     regioesPlayer: [],
     regioesAssinatura: null,
+    // url -> {w, h} das imagens já carregadas (ver estiloImagem)
+    dimensoesImagens: {},
     online: true,
     // Classe de rotação CSS (Chrome Kiosk). Dirigida pelo Vue (via aplicarOrientacao)
     // em vez de classList.add — senão o re-render do :class do #main-player, quando
@@ -594,6 +757,14 @@
       img = new Image();
       img.decoding = 'async';
       img.referrerPolicy = 'no-referrer';
+      img.onload = function() {
+        if (img.naturalWidth) {
+          return Vue.set(vm.dimensoesImagens, url, {
+            w: img.naturalWidth,
+            h: img.naturalHeight
+          });
+        }
+      };
       return img.src = url;
     } catch (error1) {
       e = error1;
@@ -609,7 +780,8 @@
     if (item.is_video && item.arquivoUrl) {
       // Passa midia.size pra warmCache nativo (governança/log). Pro fallback
       // HTML5 blob, size é ignorado — fetch lê Content-Length do servidor.
-      return preAquecerVideo(item.arquivoUrl, ((ref = item.midia) != null ? ref.size : void 0) || 0);
+      preAquecerVideo(item.arquivoUrl, ((ref = item.midia) != null ? ref.size : void 0) || 0);
+      return dimensoesVideo(item.arquivoUrl);
     } else if (item.is_image && item.arquivoUrl) {
       return preAquecerImagem(item.arquivoUrl);
     }
@@ -906,28 +1078,28 @@
       Vue.http.get(buildEndpointUrl('/feeds')).then(success, error);
     },
     handle: function(data) {
-      var base, base1, base2, base3, feed, feeds, i, l, len, len1, name, name1, posicao, ref;
+      var base, base1, base2, base3, feed, feeds, l, len, len1, name, name1, o, posicao, ref;
       if (!data || Object.empty(data)) {
         return;
       }
       this.data = data;
       ref = posicoesDaGrade();
       // pre-montar a estrutura dos feeds com base na grade para ser usado em verificarNoticias()
-      for (i = 0, len = ref.length; i < len; i++) {
-        posicao = ref[i];
+      for (l = 0, len = ref.length; l < len; l++) {
+        posicao = ref[l];
         (base = vm.grade.data)[posicao] || (base[posicao] = []);
         feeds = (typeof (base1 = vm.grade.data[posicao]).select === "function" ? base1.select(function(e) {
           return e.tipo_midia === 'feed';
         }) : void 0) || [];
-        for (l = 0, len1 = feeds.length; l < len1; l++) {
-          feed = feeds[l];
+        for (o = 0, len1 = feeds.length; o < len1; o++) {
+          feed = feeds[o];
           (base2 = this.data)[name = feed.fonte] || (base2[name] = {});
           (base3 = this.data[feed.fonte])[name1 = feed.categoria] || (base3[name1] = []);
         }
       }
     },
     verificarNoticias: function() {
-      var base, base1, categoria, categorias, fonte, i, item, items, l, len, len1, noticias, posicao, ref, ref1, ref2;
+      var base, base1, categoria, categorias, fonte, item, items, l, len, len1, noticias, o, posicao, ref, ref1, ref2;
       ref = this.data;
       // serve para remover feeds que nao tem noticias
       for (fonte in ref) {
@@ -936,8 +1108,8 @@
           noticias = categorias[categoria];
           if ((noticias || []).empty()) {
             ref1 = posicoesDaGrade();
-            for (i = 0, len = ref1.length; i < len; i++) {
-              posicao = ref1[i];
+            for (l = 0, len = ref1.length; l < len; l++) {
+              posicao = ref1[l];
               if (!vm.grade.data[posicao]) {
                 continue;
               }
@@ -946,8 +1118,8 @@
                 return e.fonte === fonte && e.categoria === categoria;
               }) : void 0;
               ref2 = items || [];
-              for (l = 0, len1 = ref2.length; l < len1; l++) {
-                item = ref2[l];
+              for (o = 0, len1 = ref2.length; o < len1; o++) {
+                item = ref2[o];
                 vm.grade.data[posicao].removeById(item.id);
               }
             }
@@ -1207,7 +1379,7 @@
   // geometria mudou (o updateContent de 2 em 2 min chama handle de novo, e
   // refazer zeraria o item que está na tela).
   montarRegioes = function(data) {
-    var assinatura, i, len, r, ref, regioes;
+    var assinatura, l, len, r, ref, regioes;
     regioes = (data != null ? data.layout_regioes : void 0) || [];
     assinatura = JSON.stringify(regioes.map(function(r) {
       return [r.posicao, r.x, r.y, r.w, r.h];
@@ -1234,8 +1406,8 @@
       };
     });
     ref = vm.regioesPlayer;
-    for (i = 0, len = ref.length; i < len; i++) {
-      r = ref[i];
+    for (l = 0, len = ref.length; l < len; l++) {
+      r = ref[l];
       (function(r) {
         var name;
         return timelinesRegioes[name = r.posicao] != null ? timelinesRegioes[name] : timelinesRegioes[name] = criarTimeline({
@@ -1247,11 +1419,11 @@
           regiao: function() {
             var base, x;
             return (typeof (base = vm.regioesPlayer).getByField === "function" ? base.getByField('posicao', r.posicao) : void 0) || ((function() {
-              var l, len1, ref1, results;
+              var len1, o, ref1, results;
               ref1 = vm.regioesPlayer;
               results = [];
-              for (l = 0, len1 = ref1.length; l < len1; l++) {
-                x = ref1[l];
+              for (o = 0, len1 = ref1.length; o < len1; o++) {
+                x = ref1[o];
                 if (x.posicao === r.posicao) {
                   results.push(x);
                 }
@@ -1438,6 +1610,9 @@
       },
       setItemAtual: function(item) {
         var regiao;
+        if (item.is_image) { // mede (ver estiloImagem)
+          preAquecerImagem(item.arquivoUrl);
+        }
         // Mantém SOMENTE o atual no v-for
         if (legado) {
           vm.listaConteudoSuperior = [item];
@@ -1481,7 +1656,7 @@
         return true;
       },
       executar: function() {
-        var cand, i, itemAtual, k, preaquecerQtdMidiasAFrente, ref, segundos, tentativas;
+        var cand, itemAtual, k, l, preaquecerQtdMidiasAFrente, ref, segundos, tentativas;
         if (this.promessa) {
           clearTimeout(this.promessa);
         }
@@ -1553,7 +1728,7 @@
         }), segundos);
         // Pré-aquecer N itens à frente (vídeo ou imagem)
         preaquecerQtdMidiasAFrente = 1;
-        for (k = i = 1, ref = preaquecerQtdMidiasAFrente; (1 <= ref ? i <= ref : i >= ref); k = 1 <= ref ? ++i : --i) {
+        for (k = l = 1, ref = preaquecerQtdMidiasAFrente; (1 <= ref ? l <= ref : l >= ref); k = 1 <= ref ? ++l : --l) {
           cand = this.resolveNextItem({
             consuming: false,
             offset: k
@@ -1592,6 +1767,7 @@
         videoId = itemAtual.id;
         elId = this.videoElId(itemAtual);
         this.elUltimoVideo = elId;
+        this.itemTocando = itemAtual;
         if (this.playTimer1 != null) {
           clearTimeout(this.playTimer1);
         }
@@ -1629,26 +1805,34 @@
           }
           // Mede rect com retry em RAF — cobre race com layout pass do browser
           // logo após vm.loaded virar true, ou Vue v-if pré-mount.
-          nativePlayerMeasureRect(elId, (rect) => {
-            try {
-              if (!legado && videoSlots.multi()) {
-                return window.NativePlayer.playVideoFramedSlot(cfg.posicao, itemAtual.arquivoUrl, durationMs, String(versaoCache || ''), rect.left, rect.top, rect.width, rect.height);
-              } else if (rect.width > 0 && rect.height > 0 && (window.NativePlayer.playVideoFramed != null)) {
-                console.log(`playVideoFramed rect=${JSON.stringify(rect)}`);
-                return window.NativePlayer.playVideoFramed(itemAtual.arquivoUrl, durationMs, String(versaoCache || ''), rect.left, rect.top, rect.width, rect.height);
-              } else {
-                console.warn(`rect inválido (${rect.width}x${rect.height}) ou playVideoFramed ausente — fullscreen legado`);
-                return window.NativePlayer.playVideo(itemAtual.arquivoUrl, durationMs, String(versaoCache || ''));
+          comDimensoesVideo(itemAtual.arquivoUrl, (dim) => {
+            return nativePlayerMeasureRect(elId, (rectRegiao) => {
+              var rect;
+              // A medida é assíncrona: se a timeline já trocou de item, não toca.
+              if (this.elUltimoVideo !== elId || this.itemTocando !== itemAtual) {
+                return;
               }
-            } catch (error1) {
-              e = error1;
-              console.warn('NativePlayer.playVideo* falhou — fallback pra <video> HTML5', e);
-              if (!legado) {
-                videoSlots.donos[cfg.posicao] = 'html5';
+              rect = encaixarVideo(rectRegiao, dim);
+              try {
+                if (!legado && videoSlots.multi()) {
+                  return window.NativePlayer.playVideoFramedSlot(cfg.posicao, itemAtual.arquivoUrl, durationMs, String(versaoCache || ''), rect.left, rect.top, rect.width, rect.height);
+                } else if (rect.width > 0 && rect.height > 0 && (window.NativePlayer.playVideoFramed != null)) {
+                  console.log(`playVideoFramed rect=${JSON.stringify(rect)}`);
+                  return window.NativePlayer.playVideoFramed(itemAtual.arquivoUrl, durationMs, String(versaoCache || ''), rect.left, rect.top, rect.width, rect.height);
+                } else {
+                  console.warn(`rect inválido (${rect.width}x${rect.height}) ou playVideoFramed ausente — fullscreen legado`);
+                  return window.NativePlayer.playVideo(itemAtual.arquivoUrl, durationMs, String(versaoCache || ''));
+                }
+              } catch (error1) {
+                e = error1;
+                console.warn('NativePlayer.playVideo* falhou — fallback pra <video> HTML5', e);
+                if (!legado) {
+                  videoSlots.donos[cfg.posicao] = 'html5';
+                }
+                return this._playVideoHtml5(itemAtual, videoId);
               }
-              return this._playVideoHtml5(itemAtual, videoId);
-            }
-          }, 5, cfg.containerSelector);
+            }, 5, cfg.containerSelector);
+          });
           return;
         }
         this._playVideoHtml5(itemAtual, videoId);
@@ -2212,6 +2396,21 @@
     data: data,
     methods: {
       playVideo: timelineConteudoSuperior.playVideo,
+      // Arte do cliente: nos layouts em pé o CSS mostra inteira (contain). Se a
+      // proporção é quase a da região, preenche — sem corte e sem filete preto.
+      // clientWidth/Height ignoram o giro por CSS do kiosk.
+      estiloImagem: function(item, seletor = '.content-player') {
+        var dim, el, estilo;
+        estilo = {
+          'background-image': `url(${item.arquivoUrl})`
+        };
+        dim = this.dimensoesImagens[item.arquivoUrl];
+        el = document.querySelector(seletor);
+        if (dim && (el != null ? el.clientWidth : void 0) && el.clientHeight && diferencaProporcao(dim.w, dim.h, el.clientWidth, el.clientHeight) <= IMAGEM_ESTICA_ATE) {
+          estilo['background-size'] = '100% 100%';
+        }
+        return estilo;
+      },
       mouse: function() {
         if (this.mouseTimeout) {
           clearTimeout(this.mouseTimeout);
@@ -2303,7 +2502,7 @@
   // nativo seguinte dava 1003 até REBOOT da box (force-stop não limpava).
   // Solta tudo antes e dá um respiro pro codec liberar.
   liberarVideos = function() {
-    var e, i, len, ref, ref1, v;
+    var e, l, len, ref, ref1, v;
     try {
       videoSlots.pararTodos();
     } catch (error1) {
@@ -2321,8 +2520,8 @@
       null;
     }
     ref1 = document.querySelectorAll('video');
-    for (i = 0, len = ref1.length; i < len; i++) {
-      v = ref1[i];
+    for (l = 0, len = ref1.length; l < len; l++) {
+      v = ref1[l];
       try {
         v.pause();
         v.removeAttribute('src');

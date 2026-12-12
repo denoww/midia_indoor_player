@@ -142,6 +142,103 @@ nativePlayerVideoRect = (elId, containerSelector) ->
                "client=#{fallback.el.clientWidth}x#{fallback.el.clientHeight}"
   fallback.rect
 
+# ============== Proporção da mídia × tela ==============
+#
+# O nativo estica o vídeo no rect que recebe (TextureView fillMaxSize; o cover
+# nativo foi revertido no 3.2.48 porque pisca preto no Allwinner). Então quem
+# evita a distorção é o rect: vídeo deitado em tela em pé vai num rect menor,
+# centralizado. Vale pra qualquer APK em campo.
+
+# Quanto a proporção a/b se afasta da proporção c/d (1 = igual).
+diferencaProporcao = (a, b, c, d) ->
+  r = (a / b) / (c / d)
+  if r < 1 then 1 / r else r
+
+# Até aqui o vídeo segue preenchendo a região, como sempre foi (ex.: 16:9 ao
+# lado da barra lateral). Acima, a distorção é grosseira: mostra inteiro.
+VIDEO_ESTICA_ATE  = 1.35
+# Imagem (comunicado) quase na proporção da tela: preencher é imperceptível e
+# evita filete preto. Acima, mostra inteira.
+IMAGEM_ESTICA_ATE = 1.10
+
+encaixarVideo = (rect, dim) ->
+  return rect unless dim?.w > 0 and dim?.h > 0 and rect.width > 0 and rect.height > 0
+  return rect if diferencaProporcao(dim.w, dim.h, rect.width, rect.height) <= VIDEO_ESTICA_ATE
+  escala = Math.min(rect.width / dim.w, rect.height / dim.h)
+  width  = Math.round(dim.w * escala)
+  height = Math.round(dim.h * escala)
+  {
+    left: rect.left + Math.round((rect.width - width) / 2)
+    top:  rect.top  + Math.round((rect.height - height) / 2)
+    width, height
+  }
+
+# Largura/altura de exibição no cabeçalho `tkhd` do MP4. `buf` começa em
+# qualquer ponto antes do tkhd. null se não achar faixa de vídeo.
+dimensoesDoTkhd = (buf) ->
+  d = new DataView(buf)
+  i = 0
+  while i + 4 <= d.byteLength
+    if d.getUint32(i) is 0x746b6864   # 'tkhd'
+      ini    = i + 4
+      matriz = ini + (if d.getUint8(ini) is 1 then 52 else 40) if ini < d.byteLength
+      if matriz? and matriz + 44 <= d.byteLength
+        w = d.getUint32(matriz + 36) / 65536
+        h = d.getUint32(matriz + 40) / 65536
+        if w > 0 and h > 0
+          # Matriz com a=0 e b≠0: gravado girado 90°/270° (celular).
+          girado = d.getInt32(matriz) is 0 and d.getInt32(matriz + 4) isnt 0
+          return if girado then {w: h, h: w} else {w, h}
+    i++
+  null
+
+# Lê só o cabeçalho do arquivo (Range), sem <video>: abrir um <video> pra medir
+# ocuparia um decodificador, e 2 ao mesmo tempo travam a PROSB.
+dimensoesCache = new Map()   # key -> Promise({w, h} | null)
+
+dimensoesVideo = (url) ->
+  return Promise.resolve(null) unless url
+  key = keyForUrl(url)
+  return dimensoesCache.get(key) if dimensoesCache.has(key)
+
+  ler = (ini, qtd) ->
+    fetch(url, {headers: {Range: "bytes=#{ini}-#{ini + qtd - 1}"}, credentials: 'omit'}).then (r) ->
+      # 200 = servidor ignorou o Range: não baixa o vídeo inteiro pra medir.
+      throw new Error("HTTP #{r.status}") unless r.status is 206
+      r.arrayBuffer()
+
+  # Anda pelas caixas do topo do MP4 até o `moov` (pode estar no fim do arquivo).
+  procurar = (pos, passos) ->
+    return null if passos <= 0
+    ler(pos, 16).then (cab) ->
+      return null if cab.byteLength < 16
+      d = new DataView(cab)
+      tamanho = d.getUint32(0)
+      tamanho = d.getUint32(8) * 4294967296 + d.getUint32(12) if tamanho is 1
+      return ler(pos, Math.min(tamanho or 262144, 262144)).then(dimensoesDoTkhd) if d.getUint32(4) is 0x6d6f6f76
+      return null if tamanho < 8
+      procurar(pos + tamanho, passos - 1)
+
+  p = procurar(0, 8).catch (e) ->
+    console.warn 'dimensoesVideo falhou', url, e
+    dimensoesCache.delete(key)   # tenta de novo na próxima volta
+    null
+  dimensoesCache.set(key, p)
+  p
+
+# Espera a medida, mas nunca segura o vídeo: passou do prazo, toca como antes.
+DIMENSOES_PRAZO_MS = 1500
+comDimensoesVideo = (url, callback) ->
+  feito = false
+  fim = (dim) ->
+    return if feito
+    feito = true
+    clearTimeout(timer)
+    callback(dim)
+  timer = setTimeout (-> fim(null)), DIMENSOES_PRAZO_MS
+  dimensoesVideo(url).then(fim, -> fim(null))
+  return
+
 # Mede o rect e chama o callback. Se rect der 0×0 (race com layout pass do
 # browser logo após vm.loaded virar true, ou Vue v-if pré-mount), tenta de
 # novo em até [maxRetries] frames via requestAnimationFrame. Após metade
@@ -187,6 +284,9 @@ data =
   # grade — {posicao, estilo, lista, index, transitioning}. Vazio no legado.
   regioesPlayer: []
   regioesAssinatura: null
+
+  # url -> {w, h} das imagens já carregadas (ver estiloImagem)
+  dimensoesImagens: {}
 
   online: true
 
@@ -443,6 +543,8 @@ preAquecerImagem = (url) ->
     img = new Image()
     img.decoding = 'async'
     img.referrerPolicy = 'no-referrer'
+    img.onload = ->
+      Vue.set(vm.dimensoesImagens, url, {w: img.naturalWidth, h: img.naturalHeight}) if img.naturalWidth
     img.src = url
   catch e then null
 
@@ -453,6 +555,7 @@ preAquecerMidia = (item) ->
     # Passa midia.size pra warmCache nativo (governança/log). Pro fallback
     # HTML5 blob, size é ignorado — fetch lê Content-Length do servidor.
     preAquecerVideo(item.arquivoUrl, item.midia?.size or 0)
+    dimensoesVideo(item.arquivoUrl)
   else if item.is_image and item.arquivoUrl
     preAquecerImagem(item.arquivoUrl)
 
@@ -1020,6 +1123,7 @@ criarTimeline = (cfg) ->
     if legado then vm.transitioning = valor else (cfg.regiao()?.transitioning = valor)
 
   setItemAtual: (item) ->
+    preAquecerImagem(item.arquivoUrl) if item.is_image   # mede (ver estiloImagem)
     # Mantém SOMENTE o atual no v-for
     if legado
       vm.listaConteudoSuperior = [item]
@@ -1136,6 +1240,7 @@ criarTimeline = (cfg) ->
     videoId = itemAtual.id
     elId = @videoElId(itemAtual)
     @elUltimoVideo = elId
+    @itemTocando = itemAtual
     clearTimeout(@playTimer1) if @playTimer1?
     clearTimeout(@playTimer2) if @playTimer2?
 
@@ -1163,7 +1268,10 @@ criarTimeline = (cfg) ->
         try window.NativePlayer.setAudioEnabled(audioEnabled) catch e then null
       # Mede rect com retry em RAF — cobre race com layout pass do browser
       # logo após vm.loaded virar true, ou Vue v-if pré-mount.
-      nativePlayerMeasureRect elId, (rect) =>
+      comDimensoesVideo itemAtual.arquivoUrl, (dim) => nativePlayerMeasureRect elId, (rectRegiao) =>
+        # A medida é assíncrona: se a timeline já trocou de item, não toca.
+        return if @elUltimoVideo isnt elId or @itemTocando isnt itemAtual
+        rect = encaixarVideo(rectRegiao, dim)
         try
           if not legado and videoSlots.multi()
             window.NativePlayer.playVideoFramedSlot(cfg.posicao, itemAtual.arquivoUrl, durationMs, String(versaoCache or ''),
@@ -1649,6 +1757,17 @@ window.addEventListener 'offline',  updateOnlineStatus
   data: data
   methods:
     playVideo: timelineConteudoSuperior.playVideo
+    # Arte do cliente: nos layouts em pé o CSS mostra inteira (contain). Se a
+    # proporção é quase a da região, preenche — sem corte e sem filete preto.
+    # clientWidth/Height ignoram o giro por CSS do kiosk.
+    estiloImagem: (item, seletor = '.content-player') ->
+      estilo = {'background-image': "url(#{item.arquivoUrl})"}
+      dim = @dimensoesImagens[item.arquivoUrl]
+      el  = document.querySelector(seletor)
+      if dim and el?.clientWidth and el.clientHeight and
+         diferencaProporcao(dim.w, dim.h, el.clientWidth, el.clientHeight) <= IMAGEM_ESTICA_ATE
+        estilo['background-size'] = '100% 100%'
+      estilo
     mouse: ->
       clearTimeout(@mouseTimeout) if @mouseTimeout
       @body ||= document.getElementById('body-player')
