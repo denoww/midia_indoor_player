@@ -290,6 +290,10 @@ p {
 .layout-v1 .content-player .feed-imagem,
 .layout-v2 .content-player .feed-imagem,
 .layout-v3 .content-player .feed-imagem { background-size: cover; }
+/* v1: a imagem costuma ser comunicado com texto até a borda. Mostra a arte inteira
+   (faixa preta se a proporção não bater) e sem o zoom-image, que amplia até 10% e
+   corta as bordas. */
+.layout-v1 .content-player .midia-imagem { background-size: contain; animation: none; }
 /* --------------- LAYOUTS VERTICAIS --------------- */
 
 /* Fallback Chrome Kiosk: framebuffer continua landscape (SO não girou) e o
