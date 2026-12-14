@@ -13,6 +13,12 @@ MAX_TV_IDS = 5000
 # Cooldown do getList disparado por cliente (/grade sem cache e
 # /download_new_content): no máximo 1 a cada 60 s por TV.
 GET_LIST_COOLDOWN_MS = 60 * 1000
+# Grade rebaixada do Rails a cada 30 min mesmo sem `restart_player_em` novo.
+# O ERP muda dado da grade sem mexer nesse campo (ex.: lote p05, 02/10/2026,
+# trocou as URLs do S3 pelo CloudFront): o relay ficava com a grade de junho
+# apontando pro S3 privado (403) e a imagem saía preta na TV (TV 69, 13/12).
+# 1 GET por TV a cada 30 min; os arquivos já baixados não baixam de novo.
+GRADE_REFRESH_MS = 30 * 60 * 1000
 
 module.exports = ->
   ctrl =
@@ -20,6 +26,8 @@ module.exports = ->
     # Sem protótipo: a chave vem da rota (já validada por parseTvId); defesa
     # extra contra `__proto__` virar Object.prototype.
     data: Object.create(null)
+    # tvId -> Date.now() do último 200 do Rails no getList.
+    _gradeEm: Object.create(null)
     _cooldownGetList: criarLimitador(janelaMs: GET_LIST_COOLDOWN_MS, max: 1, teto: 20000, nome: 'getList')
     # folderKeys: ['images', 'videos', 'audios', 'feeds']
     folderKeys: ['images', 'videos', 'feeds']
@@ -58,7 +66,14 @@ module.exports = ->
         if error || response?.statusCode != 200
           return
         resp = JSON.parse(body)
-        @_restartGrade(resp)
+        return if @_restartGrade(resp)
+        @_refreshGradeVencida(tvId)
+    _refreshGradeVencida: (tvId) ->
+      return unless Date.now() - (@_gradeEm[tvId] || 0) > GRADE_REFRESH_MS
+      # Marca antes do request: com o Rails fora, tenta de novo só daqui a
+      # 30 min (e não a cada tick de 10 s).
+      @_gradeEm[tvId] = Date.now()
+      @getList(tvId)
     # Põe a TV no poll de 10 s. Só TV confirmada (200 do Rails com grade) ou
     # já conhecida (grade.json em disco). Teto MAX_TV_IDS.
     adicionarTvId: (tvId) ->
@@ -118,6 +133,7 @@ module.exports = ->
 
         @data[tvId].offline = false
         jsonData = JSON.parse(body)
+        @_gradeEm[tvId] = Date.now()
 
         if Object.empty(jsonData || {})
           return global.logs.create 'Grade -> Erro: Não existe Dados da Grade!'
@@ -156,6 +172,8 @@ module.exports = ->
         # global.restart_tv_ids.push parseInt(tvId)
         scPrint.warning "Baixando nova grade de TV ##{tvId}:"
         @getList(tvId, refazerArquivos: true)
+        return true
+      false
 
     handlelist: (jsonData)->
       tvId = jsonData.id
