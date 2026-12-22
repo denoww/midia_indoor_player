@@ -239,6 +239,54 @@ main = ->
     assert.strictEqual seg.ipDoCliente(headers: {'x-forwarded-for': '6.6.6.6, 10.0.0.9'}), '10.0.0.9'
     assert.strictEqual seg.ipDoCliente(headers: {}, socket: {remoteAddress: '::1'}), '::1'
 
+  # ================= gzip + ETag em /feeds e /grade =================
+  # http cru: o fetch do Node manda `cache-control: no-cache` junto com
+  # If-None-Match (regra do fetch spec), o que anula o 304 — browser não faz isso.
+  getCru = (p, headers) -> new Promise (ok, ko) ->
+    http.get "#{base}#{p}", {headers}, (r) ->
+      partes = []
+      r.on 'data', (c) -> partes.push c
+      r.on 'end', -> ok {status: r.statusCode, headers: r.headers, body: Buffer.concat(partes)}
+    .on 'error', ko
+
+  caso '/feeds: gzip quando aceito, corpo idêntico, ETag + 304 sem corpo', ->
+    zlib = require 'zlib'
+    noticias = ({titulo: "Notícia #{i} " + 'x'.repeat(80), link: "https://ex.com/#{i}"} for i in [0...500])
+    global.feeds.data[46] = {noticias}
+    esperado = JSON.stringify(global.feeds.data[46])
+    cru = (headers) -> getCru '/feeds?tvId=46', headers
+    sem = await cru {}
+    assert.strictEqual sem.status, 200
+    assert.strictEqual sem.headers['content-encoding'], undefined
+    assert.strictEqual sem.body.toString('utf8'), esperado
+    assert.match sem.headers['content-type'], /^text\/html/
+    com = await cru {'Accept-Encoding': 'gzip, deflate, br'}
+    assert.strictEqual com.status, 200
+    assert.strictEqual com.headers['content-encoding'], 'gzip'
+    assert.ok com.body.length < sem.body.length / 2
+    assert.strictEqual zlib.gunzipSync(com.body).toString('utf8'), esperado
+    assert.match com.headers.vary, /Accept-Encoding/
+    assert.strictEqual com.headers['cache-control'], 'no-cache'
+    assert.strictEqual com.headers.etag, sem.headers.etag
+    r304 = await cru {'Accept-Encoding': 'gzip', 'If-None-Match': com.headers.etag}
+    assert.strictEqual r304.status, 304
+    assert.strictEqual r304.body.length, 0
+    global.feeds.data[46].noticias[0].titulo = 'mudou'
+    nova = await cru {'If-None-Match': com.headers.etag}
+    assert.strictEqual nova.status, 200
+    assert.notStrictEqual nova.headers.etag, com.headers.etag
+    delete global.feeds.data[46]
+
+  caso '/grade: mesmo envio com ETag/304 (resposta pequena sai sem gzip)', ->
+    global.grade.data[47] = {id: 47, vinculos: []}
+    r = await getCru '/grade?tvId=47', {'Accept-Encoding': 'gzip'}
+    assert.strictEqual r.status, 200
+    assert.deepStrictEqual JSON.parse(r.body.toString('utf8')), {id: 47, vinculos: []}
+    assert.strictEqual r.headers['content-encoding'], undefined
+    r2 = await getCru '/grade?tvId=47', {'If-None-Match': r.headers.etag}
+    assert.strictEqual r2.status, 304
+    delete global.grade.data[47]
+
   # ================= MIP-7 =================
   caso 'removerMidiasAntigas sem shell: apaga só o que não está na lista, nome malicioso não executa', ->
     dir = path.join(TMP, 'public/45/videos')

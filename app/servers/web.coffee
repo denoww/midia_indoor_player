@@ -18,6 +18,37 @@ fs = require 'fs'
 # inspecionar fluxo de heartbeat em campo.
 verboseLog = process.env.DEBUG_VERBOSE_LOG == '1'
 
+zlib   = require 'zlib'
+crypto = require 'crypto'
+
+# Resposta JSON grande (/feeds ~283 KB, /grade) com gzip + ETag/304.
+# Medido em 22/12/2026: /feeds saía SEM compressão pelo ALB (283 KB → 98 KB
+# em gzip) e ~20 TVs pedem a cada 2 min — saída para a internet a US$ 0,09/GB.
+# Usa só o zlib do Node (sem dependência nova): o deploy do relay é
+# `git pull && pm2 restart`, sem `npm install`.
+# O corpo e o Content-Type (text/html, como o res.send de string fazia) não
+# mudam. ETag fraco do corpo descomprimido + `Cache-Control: no-cache`: o
+# browser revalida e recebe 304 sem corpo quando nada mudou.
+GZIP_MINIMO_BYTES = 1024
+enviarJsonGrande = (req, res, corpo) ->
+  buf = Buffer.from(corpo, 'utf8')
+  hash = crypto.createHash('sha1').update(buf).digest('base64').slice(0, 27)
+  res.setHeader 'ETag', "W/\"#{buf.length.toString(16)}-#{hash}\""
+  res.setHeader 'Cache-Control', 'no-cache'
+  res.vary 'Accept-Encoding'
+  res.type 'html'
+  return res.status(304).end() if req.fresh
+  unless buf.length >= GZIP_MINIMO_BYTES and req.acceptsEncodings('gzip') == 'gzip'
+    res.setHeader 'Content-Length', buf.length
+    return res.end buf
+  zlib.gzip buf, (err, gz) ->
+    if err
+      res.setHeader 'Content-Length', buf.length
+      return res.end buf
+    res.setHeader 'Content-Encoding', 'gzip'
+    res.setHeader 'Content-Length', gz.length
+    res.end gz
+
 module.exports = (opt={}) ->
   app = express()
   server = app.listen(ENV.HTTP_PORT)
@@ -140,7 +171,7 @@ module.exports = (opt={}) ->
       global.grade.getListComCooldown(tvId, deviceId: parseDeviceId(params.deviceId)) if global.grade
       res.sendStatus(400)
       return
-    res.send JSON.stringify data
+    enviarJsonGrande req, res, JSON.stringify(data)
 
 
   # Cache do `versionCode` lido do `update.json` de cada canal. Releitura
@@ -361,7 +392,7 @@ module.exports = (opt={}) ->
     if Object.empty data
       global.feeds.getDataOffline(tvId) if global.feeds
       data = global.feeds.data[tvId] || {}
-    res.send JSON.stringify data
+    enviarJsonGrande req, res, JSON.stringify(data)
 
   # Fase 4 do roadmap "Tv has many devices" (corpflix/ROADMAP.md):
   # proxy de upload de crash do Corpflix Android. CrashReportWorker do
